@@ -1,6 +1,14 @@
 #!/usr/bin/env python3
 """Fresh, isolated Docker stand. Never reuses/stops a pre-existing service."""
-import json, os, secrets, subprocess, tempfile, time, urllib.request, urllib.error, uuid
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+import uuid
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -12,12 +20,19 @@ def main():
     key=secrets.token_hex(32)
     report={'n8n_version':'2.42.6','status':'BLOCKED','phases':[]}
     created=[]
+    is_windows = sys.platform == 'win32'
     env=os.environ.copy()
     for k in ['DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH']:
         env.pop(k,None)
-    env['DOCKER_HOST']='unix:///var/run/docker.sock'
+    env['DOCKER_HOST'] = (
+        'npipe:////./pipe/docker_engine' if is_windows else 'unix:///var/run/docker.sock'
+    )
+
     def command(*args,input=None,timeout=120):
-        r=subprocess.run(args,cwd=ROOT,env=env,input=input,text=True,capture_output=True,timeout=timeout)
+        r = subprocess.run(
+            args, cwd=ROOT, env=env, input=input, encoding='utf-8',
+            errors='replace', capture_output=True, timeout=timeout,
+        )
         if r.returncode: raise RuntimeError((r.stderr or r.stdout)[-4000:].replace(key,'[REDACTED]'))
         return r.stdout
     def ready(url):
@@ -31,6 +46,14 @@ def main():
         raise RuntimeError('owned n8n did not become ready')
     out=ROOT/'.local'/'review-e2e-results.json';out.parent.mkdir(exist_ok=True)
     try:
+        try:
+            engine_type = command('docker', 'info', '--format', '{{.OSType}}', timeout=30).strip()
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+            engine = 'Docker Desktop in Linux containers mode' if is_windows else 'Docker Engine'
+            raise RuntimeError(f'Cannot reach local Docker. Start {engine}. Details: {exc}') from exc
+        if engine_type != 'linux':
+            raise RuntimeError(f'This test requires Linux containers. Docker reported {engine_type!r}.')
+
         version=command('docker','run','--rm',IMAGE,'--version',timeout=180).strip()
         if version!='2.42.6': raise RuntimeError('unexpected n8n version: '+version)
         command('docker','network','create',net);created.append(('network',net))
@@ -43,7 +66,8 @@ def main():
             time.sleep(1)
         else: raise RuntimeError('owned PostgreSQL did not become ready')
         for file in sorted((ROOT/'db').glob('*.sql')):
-            command('docker','exec','-i',pg,'psql','-U','dis','-d','dis_core_test','-v','ON_ERROR_STOP=1',input=file.read_text())
+            command('docker','exec','-i',pg,'psql','-U','dis','-d','dis_core_test','-v','ON_ERROR_STOP=1',
+                    input=file.read_text(encoding='utf-8'))
         # No published PostgreSQL port. n8n is reachable only via host loopback.
         args=['docker','run','-d','--name',n8n,'--label','dis.review='+suffix,'--network',net,'-p','127.0.0.1::5678']
         settings={'N8N_DIAGNOSTICS_ENABLED':'false','N8N_PERSONALIZATION_ENABLED':'false',
@@ -60,17 +84,17 @@ def main():
             d=Path(directory)
             credential=[{'id':'disReviewPg','name':'Isolated review PostgreSQL','type':'postgres','data':{
               'host':'postgres','port':5432,'database':'dis_core_test','user':'dis','password':'','ssl':'disable','sshTunnel':False}}]
-            (d/'credential.json').write_text(json.dumps(credential))
+            (d/'credential.json').write_text(json.dumps(credential), encoding='utf-8')
             command('docker','cp',str(d/'credential.json'),n8n+':/tmp/review-credential.json')
             result=command('docker','exec',n8n,'n8n','import:credentials','--input=/tmp/review-credential.json')
             if 'Successfully imported 1 credential' not in result: raise RuntimeError('credential import unconfirmed')
             command('docker','exec',n8n,'mkdir','-p','/tmp/review-workflows')
             for p in sorted((ROOT/'workflows').glob('*.json')):
-                w=json.loads(p.read_text())
+                w=json.loads(p.read_text(encoding='utf-8'))
                 for n in w['nodes']:
                     if n['type'].endswith('.postgres'): n['credentials']['postgres']={'id':'disReviewPg','name':'Isolated review PostgreSQL'}
                     if n['type'].endswith('.webhook'): n['parameters']['path']='dis-review'
-                (d/p.name).write_text(json.dumps(w))
+                (d/p.name).write_text(json.dumps(w), encoding='utf-8')
                 command('docker','cp',str(d/p.name),n8n+':/tmp/review-workflows/'+p.name)
             for phase in ['first_import','reimport']:
                 print('phase '+phase+': CLI import/publication',flush=True)
@@ -84,7 +108,10 @@ def main():
                 url='http://127.0.0.1:'+port
                 ready(url)
                 driver_env={**env,'DIS_E2E_URL':url,'DIS_E2E_PG':pg,'DIS_E2E_N8N':n8n,'DIS_GATEWAY_HMAC_KEY':key}
-                r=subprocess.run(['node','tests/e2e_review.mjs'],cwd=ROOT,env=driver_env,text=True,capture_output=True,timeout=180)
+                r = subprocess.run(
+                    ['node', 'tests/e2e_review.mjs'], cwd=ROOT, env=driver_env,
+                    encoding='utf-8', errors='replace', capture_output=True, timeout=180,
+                )
                 if r.returncode: raise RuntimeError((r.stdout+r.stderr)[-5000:].replace(key,'[REDACTED]'))
                 result=json.loads(r.stdout.strip().splitlines()[-1]);report['phases'].append({'phase':phase,**result})
                 print(phase+': '+json.dumps(result),flush=True)
@@ -93,8 +120,15 @@ def main():
     except Exception as exc:
         report['status']='FAIL' if created else 'BLOCKED'
         report['error']=str(exc).replace(key,'[REDACTED]')
-        log=subprocess.run(['docker','logs','--tail','60',n8n],capture_output=True,text=True,env=env)
-        report['diagnostic']=(log.stdout+log.stderr)[-5000:].replace(key,'[REDACTED]')
+        if ('container', n8n) in created:
+            try:
+                log = subprocess.run(
+                    ['docker', 'logs', '--tail', '60', n8n], env=env,
+                    encoding='utf-8', errors='replace', capture_output=True, timeout=15,
+                )
+                report['diagnostic'] = (log.stdout + log.stderr)[-5000:].replace(key, '[REDACTED]')
+            except (OSError, subprocess.TimeoutExpired) as log_error:
+                report['diagnostic'] = f'Unable to read test n8n logs: {log_error}'
         print(json.dumps(report),flush=True)
         return 1
     finally:
@@ -102,6 +136,6 @@ def main():
         for kind,name in reversed(created):
             args=['docker','rm','-f',name] if kind=='container' else ['docker','network','rm',name]
             subprocess.run(args,capture_output=True,env=env)
-        out.write_text(json.dumps(report,indent=2)+'\n')
+        out.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
 
 if __name__=='__main__': raise SystemExit(main())

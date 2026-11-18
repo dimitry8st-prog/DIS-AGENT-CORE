@@ -180,7 +180,16 @@ DIS_TEST_PSQL_DOCKER=OWNED_TEST_CONTAINER node --test tests/sql_scoped.test.mjs 
 python3 tests/run_review_e2e.py
 ```
 
-Последняя команда создаёт собственные Docker network/контейнеры с уникальными
+Для запуска из Windows PowerShell откройте Docker Desktop в режиме Linux‑контейнеров.
+Убедитесь, что Python 3 и Node.js 24 доступны в `PATH`, и выполните команду из корня репозитория.
+
+```powershell
+python tests/run_review_e2e.py
+```
+
+На Windows скрипт обращается к локальному Docker Desktop через именованный канал,
+на Linux использует локальный сокет Docker Engine.
+Скрипт создаёт собственную сеть Docker и контейнеры с уникальными
 именами, не использует production credentials и удаляет только созданные ею
 контейнеры/сеть. PostgreSQL наружу не публикуется, n8n — только host loopback.
 Образ n8n закреплён на 2.42.6 с SHA256; CLI-версия проверяется до импорта.
