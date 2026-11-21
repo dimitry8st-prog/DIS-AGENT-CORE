@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 IMAGE='n8nio/n8n:2.42.6@sha256:526daa38b68e923cc00c5280d18b4da5d489f115a73bdbf3b8e452b184197a9a'
+POSTGRES_IMAGE = 'postgres:16'
 
 def main():
     suffix=uuid.uuid4().hex[:10]
@@ -28,13 +29,29 @@ def main():
         'npipe:////./pipe/docker_engine' if is_windows else 'unix:///var/run/docker.sock'
     )
 
-    def command(*args,input=None,timeout=120):
+    def command(*args, input=None, timeout=120, stream_stdout=False):
         r = subprocess.run(
             args, cwd=ROOT, env=env, input=input, encoding='utf-8',
-            errors='replace', capture_output=True, timeout=timeout,
+            errors='replace', stdout=None if stream_stdout else subprocess.PIPE,
+            stderr=subprocess.PIPE, timeout=timeout,
         )
-        if r.returncode: raise RuntimeError((r.stderr or r.stdout)[-4000:].replace(key,'[REDACTED]'))
+        if r.returncode:
+            details = r.stderr.strip() or r.stdout or f'{args[0]} exited with status {r.returncode}'
+            raise RuntimeError(details[-4000:].replace(key, '[REDACTED]'))
         return r.stdout
+
+    def prepare_image(image):
+        try:
+            command('docker', 'image', 'inspect', '--format', '{{.Id}}', image, timeout=30)
+            return
+        except RuntimeError:
+            print(f'Downloading Docker image {image}', flush=True)
+
+        try:
+            command('docker', 'pull', image, timeout=None, stream_stdout=True)
+        except (OSError, RuntimeError) as exc:
+            raise RuntimeError(f'Cannot download Docker image {image}. Details: {exc}') from exc
+
     def ready(url):
         opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
         for _ in range(120):
@@ -54,11 +71,14 @@ def main():
         if engine_type != 'linux':
             raise RuntimeError(f'This test requires Linux containers. Docker reported {engine_type!r}.')
 
-        version=command('docker','run','--rm',IMAGE,'--version',timeout=180).strip()
+        prepare_image(IMAGE)
+        prepare_image(POSTGRES_IMAGE)
+        version=command('docker','run','--pull=never','--rm',IMAGE,'--version',timeout=180).strip()
         if version!='2.42.6': raise RuntimeError('unexpected n8n version: '+version)
         command('docker','network','create',net);created.append(('network',net))
-        command('docker','run','-d','--name',pg,'--label','dis.review='+suffix,'--network',net,'--network-alias','postgres',
-                '-e','POSTGRES_USER=dis','-e','POSTGRES_DB=dis_core_test','-e','POSTGRES_HOST_AUTH_METHOD=trust','postgres:16')
+        command('docker','run','--pull=never','-d','--name',pg,'--label','dis.review='+suffix,'--network',net,
+                '--network-alias','postgres','-e','POSTGRES_USER=dis','-e','POSTGRES_DB=dis_core_test',
+                '-e','POSTGRES_HOST_AUTH_METHOD=trust',POSTGRES_IMAGE)
         created.append(('container',pg))
         for _ in range(40):
             r=subprocess.run(['docker','exec',pg,'pg_isready','-U','dis'],capture_output=True,env=env)
@@ -69,7 +89,8 @@ def main():
             command('docker','exec','-i',pg,'psql','-U','dis','-d','dis_core_test','-v','ON_ERROR_STOP=1',
                     input=file.read_text(encoding='utf-8'))
         # No published PostgreSQL port. n8n is reachable only via host loopback.
-        args=['docker','run','-d','--name',n8n,'--label','dis.review='+suffix,'--network',net,'-p','127.0.0.1::5678']
+        args=['docker','run','--pull=never','-d','--name',n8n,'--label','dis.review='+suffix,
+              '--network',net,'-p','127.0.0.1::5678']
         settings={'N8N_DIAGNOSTICS_ENABLED':'false','N8N_PERSONALIZATION_ENABLED':'false',
           'N8N_HOST':'127.0.0.1','N8N_LISTEN_ADDRESS':'0.0.0.0','N8N_PROTOCOL':'http','N8N_SECURE_COOKIE':'false',
           'NODE_FUNCTION_ALLOW_BUILTIN':'crypto',
