@@ -1,0 +1,25 @@
+DIS-AGENT-CORE — pre-n8n privacy contract, 2026-12-06
+PR target: https://github.com/dimitry8st-prog/DIS-AGENT-CORE/pull/1
+Base PR tip: 00e76527da4607b78da4f914df1b10471154b97a
+Branch: local/privacy-pre-n8n-contract
+Worktree: C:\Users\user\DIS-AGENT-CORE-privacy-gateway
+Final SHA: see git rev-parse HEAD after local commit
+
+Change:
+- Gateway builds an explicit allowlisted internal contract before n8n.
+- Raw text, callback content and arbitrary payload fields stay outside n8n.
+- Closed features only: known command, callback category, text category, free_text.
+- Contract signed with existing HMAC (x-dis-proof / dis-core-ingress:v1).
+- WF-00 normalize/sanitize and WF-04 router consume features; route/reason/llm_required preserved.
+- E2E retention is mandatory PASS (physical_rows=0); markers in API field, Telegram text, callback.
+
+Unit:
+- node --test tests/workflows.test.mjs tests/review_regressions.test.mjs → PASS 17
+- cd ingress && node --test test/*.test.mjs → PASS 15
+
+Isolated E2E (python tests/run_review_e2e.py, n8n 2.42.6):
+- first_import: functional PASS checks=7, retention PASS physical_rows=0
+- reimport:     functional PASS checks=7, retention PASS physical_rows=0
+- runner status: PASS
+
+No push, PR update, merge or deploy performed.
