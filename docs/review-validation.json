@@ -31,15 +31,17 @@
   ],
   "e2e": {
     "n8n_version": "2.42.6",
-    "status": "PASS_WITH_EXPECTED_FAILURE",
+    "status": "PASS",
+    "verified_at_utc": "2026-12-06T11:42:52Z",
+    "base_sha": "00e76527da4607b78da4f914df1b10471154b97a",
     "phases": [
       {
         "phase": "first_import",
         "functional": "PASS",
         "checks": 7,
         "retention": {
-          "status": "EXPECTED_FAILURE",
-          "physical_rows": 1
+          "status": "PASS",
+          "physical_rows": 0
         }
       },
       {
@@ -47,8 +49,8 @@
         "functional": "PASS",
         "checks": 7,
         "retention": {
-          "status": "EXPECTED_FAILURE",
-          "physical_rows": 1
+          "status": "PASS",
+          "physical_rows": 0
         }
       }
     ]

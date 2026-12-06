@@ -136,7 +136,17 @@ def main():
                 if r.returncode: raise RuntimeError((r.stdout+r.stderr)[-5000:].replace(key,'[REDACTED]'))
                 result=json.loads(r.stdout.strip().splitlines()[-1]);report['phases'].append({'phase':phase,**result})
                 print(phase+': '+json.dumps(result),flush=True)
-        report['status']='PASS_WITH_EXPECTED_FAILURE'
+        if any(phase.get('retention', {}).get('status') != 'PASS' or phase.get('retention', {}).get('physical_rows', 1) != 0 for phase in report['phases']):
+            report['status']='FAIL'
+            report['error']='retention must be PASS with physical_rows=0 for every import'
+            print(json.dumps(report),flush=True)
+            return 1
+        if any(phase.get('functional') != 'PASS' or phase.get('checks') != 7 for phase in report['phases']):
+            report['status']='FAIL'
+            report['error']='functional checks must be PASS with 7/7 for every import'
+            print(json.dumps(report),flush=True)
+            return 1
+        report['status']='PASS'
         return 0
     except Exception as exc:
         report['status']='FAIL' if created else 'BLOCKED'

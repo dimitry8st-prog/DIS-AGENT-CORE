@@ -115,11 +115,18 @@ node --test tests/sql_scoped.test.mjs
 | PostgreSQL 001–004 | `tests/sql_scoped.test.mjs` + `tests/migration_upgrade.test.mjs` на изолированной БД |
 | Полный n8n E2E | `python3 tests/run_review_e2e.py`: gateway → импортированные WF → PostgreSQL → HTTP, затем повторный импорт; строгий retention probe отдельно |
 
-## Конфиденциальность — факт и остаток
+## Конфиденциальность — pre-n8n contract
 
-Ingress отсекает credentials до n8n и не форвардит secret headers. HTTP/Safe Response и прикладные логи по-прежнему allowlist.
+Ingress до отправки в n8n собирает внутренний контракт с явным списком полей и
+закрытым набором признаков (`command` / `callback_category` / `text_category` /
+`free_text`). Исходный текст, содержимое callback и произвольные поля payload
+остаются за границей n8n; контракт подписывается действующим HMAC
+(`x-dis-proof`). HTTP/Safe Response и прикладные логи по-прежнему allowlist.
 
-**Не закрыто:** n8n `save=none` в проверенной версии 2.42.6 делает soft-delete input во внутренней `execution_data`; физическая запись может остаться до pruning. Проверка `test_n8n_internal_soft_deleted_input_retention_limitation` сохранена как expected failure и не ослаблялась. Свободный текст в payload может содержать ПДн/секреты — ingress это не вычищает.
+Строгая E2E-проверка `execution_data` требует `retention=PASS` и
+`physical_rows=0` на первом и повторном импорте: любая строка с контрольной
+меткой проваливает прогон. Исторический `expectedFailure` soft-delete probe в
+`tests/test_e2e.py` относится к старому cloud helper и не ослабляет новый runner.
 
 ## Диагностика зависших событий
 
@@ -199,8 +206,8 @@ python tests/run_review_e2e.py
 Образ n8n закреплён на 2.42.6 с SHA256; CLI-версия проверяется до импорта.
 Недоступность Docker/образа даёт BLOCKED и ненулевой exit, не echo-успех.
 CI действительно выполняет этот runner и сохраняет `.local/review-e2e-results.json`.
-Строгая проверка физических input-записей остаётся отдельной EXPECTED_FAILURE,
-если маркер сохранён; это не полная приёмка конфиденциальности n8n.
+Приёмка конфиденциальности для review E2E: `retention.status=PASS` и
+`physical_rows=0` на first_import и reimport при functional `7/7` + `7/7`.
 
-Текущие фактические результаты и известные ограничения —
-[HARDENING_REPORT.md](docs/HARDENING_REPORT.md) и `RETURN_REPORT.txt`.
+Текущие фактические результаты — [HARDENING_REPORT.md](docs/HARDENING_REPORT.md)
+и `RETURN_REPORT.txt` (обновляются вместе с SHA ветки).

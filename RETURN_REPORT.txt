@@ -1,23 +1,25 @@
-DIS-AGENT-CORE — review fixes, 2026-11-03
-PR: https://github.com/dimitry8st-prog/DIS-AGENT-CORE/pull/1
-Branch: hardening/scoped-ingress
-Baseline: 91be8829dc4d5d22aae39f97d13d0f62573d601a
-Final SHA: resolve with git rev-parse HEAD; exact commit provided in final handoff.
+DIS-AGENT-CORE — pre-n8n privacy contract, 2026-12-06
+PR target: https://github.com/dimitry8st-prog/DIS-AGENT-CORE/pull/1
+Base PR tip: 00e76527da4607b78da4f914df1b10471154b97a
+Branch: local/privacy-pre-n8n-contract
+Worktree: C:\Users\user\DIS-AGENT-CORE-privacy-gateway
+Final SHA: see git rev-parse HEAD after local commit
 
-Changes:
-- Stop rejected context in router/Safe Response; HTTP403, own event terminal, foreign lock preserved.
-- HMAC-authenticate complete gateway contract in first n8n node before reservation; runtime-only separate key.
-- Reject unsafe/fractional/malformed IDs before String at Telegram/API gateway and WF-00.
-- Add 004 migration, preserving historical 003; test both upgrade variants and fresh DB without deleting data.
-- Replace CI echo with true isolated n8n2.42.6 E2E including reimport and strict retention probe.
+Change:
+- Gateway builds an explicit allowlisted internal contract before n8n.
+- Raw text, callback content and arbitrary payload fields stay outside n8n.
+- Closed features only: known command, callback category, text category, free_text.
+- Contract signed with existing HMAC (x-dis-proof / dis-core-ingress:v1).
+- WF-00 normalize/sanitize and WF-04 router consume features; route/reason/llm_required preserved.
+- E2E retention is mandatory PASS (physical_rows=0); markers in API field, Telegram text, callback.
 
-Results and source hashes: docs/review-validation.json
-Detailed commands, reproduction and limits: docs/HARDENING_REPORT.md
-Original baseline suites: PASS24. Baseline new regressions: FAIL3 (expected reproductions).
-Final JS/ingress/import/regression: PASS29. PostgreSQL/upgrade: PASS12.
-Actual n8n2.42.6 E2E: PASS7 first import + PASS7 reimport.
-Retention: EXPECTED_FAILURE1 + EXPECTED_FAILURE1 (one physical row per probe).
-Functional E2E blockers: none in this environment. Confidentiality limitation remains open.
-Never conflate this with all-tests-passed.
-No merge, deploy, mass unlock, production secret access or old-event replay performed.
-Independent acceptance is reserved for the reviewer.
+Unit:
+- node --test tests/workflows.test.mjs tests/review_regressions.test.mjs → PASS 17
+- cd ingress && node --test test/*.test.mjs → PASS 15
+
+Isolated E2E (python tests/run_review_e2e.py, n8n 2.42.6):
+- first_import: functional PASS checks=7, retention PASS physical_rows=0
+- reimport:     functional PASS checks=7, retention PASS physical_rows=0
+- runner status: PASS
+
+No push, PR update, merge or deploy performed.

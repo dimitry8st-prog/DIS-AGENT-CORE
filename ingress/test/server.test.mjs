@@ -108,8 +108,83 @@ test('valid telegram source reaches upstream with scoped trusted contract; secre
     assert.equal(captured.body.bot_id, 'bot_a');
     assert.equal(captured.body.ingress.authenticated_source, true);
     assert.equal(captured.body.ingress.end_user_authenticated, false);
+    assert.equal(captured.body.event_type, 'message');
+    assert.deepEqual(captured.body.features, {
+      command: null,
+      unknown_command: false,
+      callback_category: null,
+      unknown_callback: false,
+      text_category: null,
+      free_text: true,
+    });
+    assert.equal(captured.body.payload, undefined);
+    assert(!JSON.stringify(captured.body).includes('SECRET-MARKER'));
     assert.equal(captured.headers['x-telegram-bot-api-secret-token'], undefined);
     assert.equal(captured.headers['x-dis-signature'], undefined);
+  } finally {
+    gateway.close();
+    upstream.close();
+  }
+});
+
+test('gateway outbound contract never forwards API secrets, telegram text or callback content', async () => {
+  const bodies = [];
+  const upstream = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (c) => chunks.push(c));
+    req.on('end', () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, status: 'completed' }));
+    });
+  });
+  const upPort = await listen(upstream);
+  const config = setupConfig(`http://127.0.0.1:${upPort}/webhook/dis-agent-core`);
+  const gateway = createServer(config);
+  const port = await listen(gateway);
+  try {
+    const apiMarker = 'API-MARKER-VALUE';
+    const apiBody = {
+      user_id: '99',
+      dialogue_id: '99',
+      external_event_id: 'evt-api-marker',
+      payload: { text: '/help', token: apiMarker, nested: { secret: apiMarker } },
+    };
+    const apiRaw = JSON.stringify(apiBody);
+    const apiSig = 'sha256=' + createHmac('sha256', API_SECRET).update(apiRaw).digest('hex');
+    assert.equal((await post(port, '/ingress/api/service', apiRaw, { 'x-dis-signature': apiSig })).status, 200);
+
+    const tgMarker = 'TG-MARKER-VALUE';
+    assert.equal((await post(port, '/ingress/telegram/bot_a', {
+      update_id: 101,
+      message: { from: { id: 7 }, chat: { id: 7 }, text: '/help ' + tgMarker },
+    }, { 'x-telegram-bot-api-secret-token': SECRET_A })).status, 200);
+
+    const cbMarker = 'CB-MARKER-VALUE';
+    assert.equal((await post(port, '/ingress/telegram/bot_a', {
+      update_id: 102,
+      callback_query: {
+        id: 'cb-1',
+        from: { id: 7 },
+        data: 'pay:' + cbMarker,
+        message: { chat: { id: 7 } },
+      },
+    }, { 'x-telegram-bot-api-secret-token': SECRET_A })).status, 200);
+
+    assert.equal(bodies.length, 3);
+    assert.deepEqual(bodies[0].features.command, 'help');
+    assert.deepEqual(bodies[1].features.command, 'help');
+    assert.equal(bodies[2].features.callback_category, 'pay');
+    assert.equal(bodies[2].event_type, 'callback_query');
+    for (const body of bodies) {
+      const raw = JSON.stringify(body);
+      assert(!raw.includes(apiMarker));
+      assert(!raw.includes(tgMarker));
+      assert(!raw.includes(cbMarker));
+      assert.equal(body.payload, undefined);
+      assert.equal(Object.keys(body).sort().join(','),
+        'bot_id,channel,dialogue_id,event_id,event_type,external_event_id,features,ingress,project_id,source_id,user_id');
+    }
   } finally {
     gateway.close();
     upstream.close();
@@ -225,6 +300,8 @@ test('API HMAC service auth may assert user_id; wrong signature rejected', async
     assert.equal(ok.status, 200);
     assert.equal(captured.event_id, 'api|proj_demo|api_main|evt-1');
     assert.equal(captured.ingress.end_user_authenticated, false);
+    assert.equal(captured.features.command, 'help');
+    assert.equal(captured.payload, undefined);
   } finally {
     gateway.close();
     upstream.close();

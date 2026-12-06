@@ -6,6 +6,7 @@ import {createRequire} from 'node:module';
 import http from 'node:http';
 import {createServer} from '../ingress/src/server.mjs';
 import {signInternal} from '../ingress/src/internal-proof.mjs';
+import {classifyInput, buildInternalContract, deriveEventType} from '../ingress/src/features.mjs';
 
 const require=createRequire(import.meta.url);
 const wf=JSON.parse(readFileSync(new URL('../workflows/WF-00_SYS_Event_Intake.json',import.meta.url)));
@@ -14,7 +15,15 @@ const key='isolated-review-proof-key-not-a-real-secret';
 function run(w,name,json){return JSON.parse(JSON.stringify(vm.runInNewContext(
   `(function(){${w.nodes.find(n=>n.name===name).parameters.jsCode}})()`,
   {$json:json,$execution:{id:'review'},require,Buffer,$env:{DIS_GATEWAY_HMAC_KEY:key}}, {timeout:1000})))[0].json;}
-const body={channel:'telegram',project_id:'proj_demo',bot_id:'bot_a',source_id:'demo',user_id:'1',dialogue_id:'1',external_event_id:'42',payload:{text:'/help'},ingress:{authenticated_source:true}};
+const helpFeatures=classifyInput({text:'/help'});
+const body=buildInternalContract({
+  event_id:'telegram|proj_demo|bot_a|42',
+  external_event_id:'42',
+  channel:'telegram',project_id:'proj_demo',bot_id:'bot_a',source_id:'demo',
+  user_id:'1',dialogue_id:'1',
+  event_type:deriveEventType(helpFeatures),
+  features:helpFeatures,
+});
 
 test('review: rejected SQL context cannot route support or return completed',()=>{
   const j={...body,valid:true,event_id:'review',auth:{allowed:true},context:{exists:true,state:'new',status:'active',rejected:true,reason:'user_scope_mismatch',processing_lock:false,payload:{secret:'foreign-context-marker'}}};
@@ -47,7 +56,7 @@ test('review: real Code verifier authenticates full contract and replay; rejects
     assert.equal(result.ingress_verified,false,f);
     assert(!JSON.stringify(result).includes(key));
   }
-  assert.equal(verify({...body,payload:{text:'/pay'}},headers).ingress_verified,false);
+  assert.equal(verify({...body,features:classifyInput({text:'/pay'})},headers).ingress_verified,false);
   assert.equal(verify(body,signInternal(body,'wrong-proof-key-with-at-least-32-bytes')).ingress_verified,false);
   assert.equal(verify(body,headers,{}).ingress_verified,false);
   assert.equal(verify(body,signInternal(body,key,String(Math.floor(Date.now()/1000)-301))).ingress_verified,false);

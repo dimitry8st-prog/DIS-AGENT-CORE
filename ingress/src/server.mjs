@@ -9,6 +9,11 @@ import {
 } from './auth.mjs';
 import { signInternal } from './internal-proof.mjs';
 import { createRateLimiter } from './rate-limit.mjs';
+import {
+  classifyInput,
+  deriveEventType,
+  buildInternalContract,
+} from './features.mjs';
 
 function readBody(req, maxBytes) {
   return new Promise((resolve, reject) => {
@@ -108,17 +113,18 @@ export function createServer(config) {
       let user_id;
       let dialogue_id;
       let external_event_id;
-      let payload = {};
+      let text;
+      let callback_data;
+      let eventHint;
 
       if (source.channel === 'telegram') {
         const extracted = extractTelegramUserAndDialogue(body);
         user_id = extracted.user_id;
         dialogue_id = extracted.dialogue_id;
         external_event_id = extracted.external_event_id;
-        payload = {
-          text: extracted.text,
-          callback_data: extracted.callback_data,
-        };
+        text = extracted.text;
+        callback_data = extracted.callback_data;
+        eventHint = body?.callback_query ? 'callback_query' : body?.message ? 'message' : undefined;
       } else {
         // Service may assert external user_id only when explicitly allowed for this source.
         if (!source.may_assert_user_id) {
@@ -135,7 +141,16 @@ export function createServer(config) {
             : body.event_id != null
               ? contractId(body.event_id)
               : null;
-        payload = body.payload ?? {};
+        const inboundPayload =
+          body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload)
+            ? body.payload
+            : {};
+        text = inboundPayload.text;
+        callback_data = inboundPayload.callback_data;
+        eventHint =
+          body.event_type === 'callback_query' || body.event_type === 'message'
+            ? body.event_type
+            : undefined;
       }
 
       if (!user_id || !dialogue_id || !external_event_id) {
@@ -149,23 +164,21 @@ export function createServer(config) {
         external_event_id,
       );
 
-      const trusted = {
+      // Closed-set features only. Raw text, callback content and arbitrary payload
+      // fields stay outside the n8n boundary and are not signed upstream.
+      const features = classifyInput({ text, callback_data });
+      const trusted = buildInternalContract({
         event_id,
-        external_event_id: String(external_event_id),
+        external_event_id,
         channel: source.channel,
         project_id: source.project_id,
         bot_id: source.bot_id,
         source_id: source.id,
-        user_id: String(user_id),
-        dialogue_id: String(dialogue_id),
-        payload,
-        ingress: {
-          authenticated_source: true,
-          end_user_authenticated: false,
-          note:
-            'Service/webhook credential verifies the trusted sender endpoint, not end-user identity.',
-        },
-      };
+        user_id,
+        dialogue_id,
+        event_type: deriveEventType(features, eventHint),
+        features,
+      });
 
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), config.upstream_timeout_ms);

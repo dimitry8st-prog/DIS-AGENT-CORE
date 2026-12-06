@@ -79,9 +79,9 @@ reproduction preserves the already-correct behavior of 91be882.
 | Added baseline finding regressions before changes | FAIL 3, expected reproductions |
 | `node --test tests/workflows.test.mjs tests/prepare_import.test.mjs tests/review_regressions.test.mjs ingress/test/*.test.mjs` | PASS 29 |
 | `DIS_TEST_PSQL_DOCKER=OWNED_TEST_CONTAINER node --test tests/sql_scoped.test.mjs tests/migration_upgrade.test.mjs` | PASS 12 |
-| `python3 tests/run_review_e2e.py`, first import | PASS 7 functional scenarios + EXPECTED_FAILURE 1 (physical retention row) |
-| Same runner, reimport and second full HTTP pass | PASS 7 functional scenarios + EXPECTED_FAILURE 1 (physical retention row) |
-| Strict physical input-retention assertion | EXPECTED_FAILURE; not removed or filtered by deletedAt |
+| `python3 tests/run_review_e2e.py`, first import | PASS 7 functional + retention PASS physical_rows=0 (pre-n8n contract) |
+| Same runner, reimport and second full HTTP pass | PASS 7 functional + retention PASS physical_rows=0 |
+| Strict physical input-retention assertion | PASS mandatory; any marker row fails the run |
 | Production deployment, production data/secret access | NOT RUN, outside scope |
 | Independent PR acceptance / merge | Not performed; reserved for reviewer |
 
@@ -100,13 +100,13 @@ isolation fixed that without weakening conflict assertions or deleting rows.
 
 ## Confidentiality and remaining limits
 
-The strict existing retention test in tests/test_e2e.py is unchanged. The new real
-E2E additionally performs the same zero-physical-row assertion on a marker placed
-in pre-sanitization input, with no manual deletion, pruning change, or deletedAt
-filter. Failures of that assertion are reported separately as EXPECTED_FAILURE,
-not a functional PASS. This does not establish the absence of arbitrary secrets
-on n8n disk; free text may contain sensitive content. Full confidentiality remains
-an architectural limitation and is not declared fixed by this PR.
+Gateway now classifies text/callback into a closed feature set and forwards only
+the signed allowlisted contract to n8n. Raw free text and callback content no
+longer enter webhook input, so the strict `execution_data` marker probe is a
+mandatory PASS (`physical_rows=0`) on first import and reimport. Historical
+`tests/test_e2e.py` expectedFailure soft-delete probe remains as a cloud-helper
+artifact and does not weaken the review runner. End-user authentication and
+business actions remain outside this stage.
 
 The isolated stand verifies functionality and imports, not production deployment,
 all future versions, or third-party authentication of an end user. API credentials

@@ -1,4 +1,5 @@
 import {signInternal} from '../ingress/src/internal-proof.mjs';
+import {classifyInput, deriveEventType, emptyFeatures} from '../ingress/src/features.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -20,9 +21,13 @@ function run(index, name, json, prior = {}) {
 }
 const allowed = { auth: { allowed: true, registration_required: false },
   context: { state: 'new', status: 'active', processing_lock: false, expired: false } };
-const route = (payload, extra = {}) => run(4, 'Deterministic Router', { ...allowed, payload, ...extra })[0].json.routing;
+const route = (rawPayload, extra = {}) => {
+  const features = classifyInput(rawPayload);
+  return run(4, 'Deterministic Router', { ...allowed, features, ...extra })[0].json.routing;
+};
 
 function trusted(extra = {}) {
+  const features = extra.features ?? emptyFeatures();
   return {
     ingress: { authenticated_source: true, end_user_authenticated: false },
     channel: 'telegram',
@@ -32,9 +37,13 @@ function trusted(extra = {}) {
     user_id: '1',
     dialogue_id: '1',
     external_event_id: '42',
-    event_type: 'message',
+    event_type: deriveEventType(features),
+    features,
     payload: {},
     ...extra,
+    // Always keep closed contract shape even if callers pass a raw payload.
+    features: extra.features ?? features,
+    payload: {},
   };
 }
 
@@ -85,8 +94,8 @@ test('scoped IDs isolate bots; external id preserved; bigint precision kept', ()
   assert.equal(a.user_id, '9007199254740993');
   const b = intake(trusted({ bot_id: 'bot_b', external_event_id: '0' }));
   assert.notEqual(a.event_id, b.event_id);
-  const d1 = intake(trusted({ dialogue_id: '10', external_event_id: '10:7', payload: { text: 'x' } }));
-  const d2 = intake(trusted({ dialogue_id: '11', external_event_id: '11:7', payload: { text: 'x' } }));
+  const d1 = intake(trusted({ dialogue_id: '10', external_event_id: '10:7', features: classifyInput({ text: 'x' }) }));
+  const d2 = intake(trusted({ dialogue_id: '11', external_event_id: '11:7', features: classifyInput({ text: 'x' }) }));
   assert.notEqual(d1.event_id, d2.event_id);
   assert.notEqual(d1.dialogue_id, d2.dialogue_id);
   const first = intake(trusted({ external_event_id: 'same' }));
@@ -108,15 +117,28 @@ test('reject untrusted bypass, malformed scope and unsafe ids', () => {
   assert.equal(intake(trusted({ external_event_id: 'invalid id' })).valid, false);
 });
 
-test('drop arbitrary payload and PII; preserve intentional newline in routing text', () => {
+test('drop arbitrary payload and PII; only closed features remain for routing', () => {
+  const features = classifyInput({ text: 'hello\nworld' });
   const j = intake(trusted({
     external_event_id: 'privacy',
+    features,
+    // Simulate a poisoned envelope: raw secrets must not survive sanitize.
     payload: { text: 'hello\nworld', password: 'secret', nested: { token: 'secret' }, email: 'private@example.com' },
   }));
-  assert.deepEqual(j.payload, { text: 'hello\nworld' });
+  assert.deepEqual(j.payload, {});
+  assert.deepEqual(j.features, {
+    command: null,
+    unknown_command: false,
+    callback_category: null,
+    unknown_callback: false,
+    text_category: null,
+    free_text: true,
+  });
   assert(!('headers' in j));
   assert(!('event_key' in j));
   assert(!JSON.stringify(j).includes('secret'));
+  assert(!JSON.stringify(j).includes('hello'));
+  assert(!JSON.stringify(j).includes('private@example.com'));
 });
 
 test('command and callback priority over context; unknown commands/callbacks stay safe', () => {
@@ -153,7 +175,10 @@ test('auth and context guards; expired state never routes by old state', () => {
 });
 
 test('responses are allowlisted; no raw SQL errors, payload or context data', () => {
-  const base = intake(trusted({ external_event_id: 'response', payload: { text: 'SECRET-MARKER' } }));
+  const base = intake(trusted({
+    external_event_id: 'response',
+    features: classifyInput({ text: 'SECRET-MARKER' }),
+  }));
   const j = { ...base, ...allowed, routing: route({}), context: { ...allowed.context, payload: { token: 'SECRET-MARKER' } } };
   const result = run(0, 'Safe Response', j)[0].json;
   assert.equal(result.http_status, 200);
@@ -201,7 +226,10 @@ test('two projects for one user keep independent event namespaces', () => {
 });
 
 test('unknown and blocked users produce safe terminal HTTP responses', () => {
-  const base = intake(trusted({ external_event_id: 'auth-cases', payload: { text: '/help' } }));
+  const base = intake(trusted({
+    external_event_id: 'auth-cases',
+    features: classifyInput({ text: '/help' }),
+  }));
   const unknown = run(0, 'Safe Response', {
     ...base,
     auth: { found: false, registration_required: true, allowed: false },
